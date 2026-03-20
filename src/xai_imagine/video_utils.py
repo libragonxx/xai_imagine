@@ -1,0 +1,112 @@
+from pathlib import Path
+
+import numpy as np
+from moviepy import ImageClip, VideoFileClip, concatenate_videoclips
+from moviepy.video.fx.CrossFadeIn import CrossFadeIn
+from moviepy.video.fx.CrossFadeOut import CrossFadeOut
+
+
+def split_video(path: Path, max_duration: float = 8.0, tmp_dir: Path | None = None) -> list[Path]:
+    """Split *path* into chunks of at most *max_duration* seconds.
+
+    Returns ``[path]`` unchanged when the clip fits within *max_duration*.
+    Chunk files are written to *tmp_dir* if provided, otherwise next to the source.
+    """
+    clip = VideoFileClip(str(path))
+    try:
+        duration = clip.duration
+        if duration <= max_duration:
+            return [path]
+
+        out_dir = tmp_dir if tmp_dir is not None else path.parent
+        chunks: list[Path] = []
+        start = 0.0
+        index = 0
+        while start < duration:
+            end = min(start + max_duration, duration)
+            chunk_path = out_dir / f"{path.stem}_chunk{index:03d}.mp4"
+            sub = clip.subclipped(start, end)
+            sub.write_videofile(str(chunk_path), logger=None)
+            chunks.append(chunk_path)
+            start = end
+            index += 1
+        return chunks
+    finally:
+        clip.close()
+
+
+def inject_anchor_frames(chunk_paths: list[Path]) -> list[float]:
+    """Prepend the last frame of chunk[i-1] to chunk[i] for i > 0, overwriting in place.
+
+    Returns anchor_durations[i] = duration (seconds) of the prepended frame (0.0 for i=0).
+    Processes chunks in order; since we only prepend (not append), the last frame of
+    chunk[i] is unchanged when chunk[i+1] is processed.
+    """
+    anchor_durations = [0.0]
+    for i in range(1, len(chunk_paths)):
+        prev = VideoFileClip(str(chunk_paths[i - 1]))
+        try:
+            fps = prev.fps or 30.0
+            last_frame: np.ndarray = prev.get_frame(prev.duration - 1 / fps)
+            anchor_dur = 1.0 / fps
+        finally:
+            prev.close()
+
+        curr = VideoFileClip(str(chunk_paths[i]))
+        tmp_out = chunk_paths[i].with_name(chunk_paths[i].stem + "_inj.mp4")
+        try:
+            anchor_clip = ImageClip(last_frame).with_duration(anchor_dur).with_fps(curr.fps or fps)
+            modified = concatenate_videoclips([anchor_clip, curr])
+            modified.write_videofile(str(tmp_out), logger=None)
+        finally:
+            curr.close()
+        tmp_out.replace(chunk_paths[i])  # rename after reader is closed to avoid read/write collision
+
+        anchor_durations.append(anchor_dur)
+    return anchor_durations
+
+
+def trim_clip_start(path: Path, duration: float, output_path: Path) -> Path:
+    """Trim *duration* seconds from the start of *path*, write to *output_path*."""
+    clip = VideoFileClip(str(path))
+    try:
+        trimmed = clip.subclipped(duration, clip.duration)
+        trimmed.write_videofile(str(output_path), logger=None)
+        return output_path
+    finally:
+        clip.close()
+
+
+def stitch_videos(paths: list[Path], output_path: Path, crossfade_duration: float = 0.0) -> Path:
+    """Concatenate *paths* in order and write to *output_path*.
+
+    When *crossfade_duration* > 0, applies CrossFadeIn/CrossFadeOut effects between clips.
+
+    # TODO: crossfade alignment is imprecise when chunks were edited with injected anchor frames.
+    # The anchor frame (one source frame prepended to each chunk for visual continuity) is trimmed
+    # before stitching, but the edited model may have blended it into the first few frames of the
+    # output, so the effective overlap point drifts relative to the crossfade window. Fix ideas:
+    #   - Measure the actual motion/colour delta between the last frame of chunk[i] and the first
+    #     frame of chunk[i+1] after editing, and use that to auto-calibrate the crossfade offset.
+    #   - Expose a per-seam trim_extra parameter so callers can compensate for model blending.
+    #   - Switch from CrossFadeIn/Out to a frame-level blend that respects the anchor duration.
+    """
+    clips = [VideoFileClip(str(p)) for p in paths]
+    try:
+        if crossfade_duration > 0 and len(clips) > 1:
+            faded = []
+            for i, clip in enumerate(clips):
+                effects = []
+                if i > 0:
+                    effects.append(CrossFadeIn(crossfade_duration))
+                if i < len(clips) - 1:
+                    effects.append(CrossFadeOut(crossfade_duration))
+                faded.append(clip.with_effects(effects) if effects else clip)
+            final = concatenate_videoclips(faded, method="compose", padding=-crossfade_duration)
+        else:
+            final = concatenate_videoclips(clips)
+        final.write_videofile(str(output_path), logger=None)
+        return output_path
+    finally:
+        for c in clips:
+            c.close()

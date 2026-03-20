@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>xAI File Manager</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #0f0f0f; color: #e0e0e0; min-height: 100vh; padding: 24px; }
+  h1 { font-size: 1.4rem; font-weight: 600; margin-bottom: 20px; color: #fff; }
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  button { padding: 6px 14px; border: 1px solid #444; border-radius: 6px; background: #1e1e1e; color: #e0e0e0; cursor: pointer; font-size: 0.85rem; transition: background 0.15s; }
+  button:hover { background: #2a2a2a; }
+  button.danger { border-color: #7a2020; color: #f87171; }
+  button.danger:hover { background: #3a1515; }
+  button.primary { border-color: #2563eb; background: #1d3a8a; color: #93c5fd; }
+  button.primary:hover { background: #1e40af; }
+  select { padding: 6px 10px; border: 1px solid #444; border-radius: 6px; background: #1e1e1e; color: #e0e0e0; font-size: 0.85rem; }
+  label { font-size: 0.85rem; color: #aaa; }
+
+  /* Upload zone */
+  .upload-zone { border: 2px dashed #444; border-radius: 10px; padding: 28px; text-align: center; cursor: pointer; margin-bottom: 20px; transition: border-color 0.2s, background 0.2s; }
+  .upload-zone.drag-over { border-color: #2563eb; background: #111d3a; }
+  .upload-zone p { color: #888; font-size: 0.9rem; margin-bottom: 8px; }
+  #file-input { display: none; }
+  .upload-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .upload-item { display: flex; align-items: center; gap: 10px; font-size: 0.8rem; color: #bbb; }
+  .upload-item .progress-bar { flex: 1; height: 4px; background: #2a2a2a; border-radius: 4px; overflow: hidden; }
+  .upload-item .progress-fill { height: 100%; background: #2563eb; transition: width 0.1s; }
+  .upload-item .status { width: 60px; text-align: right; color: #6ee7b7; }
+  .upload-item .status.error { color: #f87171; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th { text-align: left; padding: 10px 12px; border-bottom: 1px solid #2a2a2a; color: #888; font-weight: 500; cursor: pointer; user-select: none; white-space: nowrap; }
+  th:hover { color: #ccc; }
+  th .sort-arrow { margin-left: 4px; opacity: 0.5; }
+  th.active .sort-arrow { opacity: 1; color: #60a5fa; }
+  td { padding: 10px 12px; border-bottom: 1px solid #1a1a1a; vertical-align: middle; }
+  tr:hover td { background: #161616; }
+  .file-id { font-family: monospace; font-size: 0.78rem; color: #666; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions { display: flex; gap: 6px; }
+  .empty { text-align: center; padding: 40px; color: #555; }
+  .loading { text-align: center; padding: 40px; color: #555; }
+  #toast { position: fixed; bottom: 24px; right: 24px; background: #1e3a2a; border: 1px solid #2d6a4f; color: #6ee7b7; padding: 10px 18px; border-radius: 8px; font-size: 0.85rem; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+  #toast.error { background: #3a1515; border-color: #7a2020; color: #f87171; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<h1>xAI File Manager</h1>
+
+<div class="upload-zone" id="drop-zone">
+  <p>Drag &amp; drop files here, or <strong style="color:#60a5fa;cursor:pointer" onclick="document.getElementById('file-input').click()">browse</strong></p>
+  <p style="font-size:0.78rem">Multiple files supported</p>
+  <input type="file" id="file-input" multiple>
+  <div class="upload-list" id="upload-list"></div>
+</div>
+
+<div class="toolbar">
+  <button class="primary" onclick="loadFiles()">⟳ Refresh</button>
+  <label>Sort by:</label>
+  <select id="sort-by" onchange="loadFiles()">
+    <option value="created_at">Date</option>
+    <option value="filename">Name</option>
+    <option value="size">Size</option>
+  </select>
+  <select id="sort-order" onchange="loadFiles()">
+    <option value="desc">Newest first</option>
+    <option value="asc">Oldest first</option>
+  </select>
+</div>
+
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th onclick="toggleSort('filename')">Filename <span class="sort-arrow" id="arrow-filename"></span></th>
+        <th onclick="toggleSort('size')">Size <span class="sort-arrow" id="arrow-size"></span></th>
+        <th onclick="toggleSort('created_at')">Uploaded <span class="sort-arrow" id="arrow-created_at">↓</span></th>
+        <th>File ID</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody id="file-tbody"></tbody>
+  </table>
+</div>
+
+<div id="toast"></div>
+
+<script>
+  let files = [];
+
+  // ── Upload ────────────────────────────────────────────────────────────────
+  const dropZone = document.getElementById('drop-zone');
+  const fileInput = document.getElementById('file-input');
+
+  dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+  dropZone.addEventListener('drop', e => { e.preventDefault(); dropZone.classList.remove('drag-over'); uploadFiles(e.dataTransfer.files); });
+  fileInput.addEventListener('change', () => { uploadFiles(fileInput.files); fileInput.value = ''; });
+
+  function uploadFiles(fileList) {
+    Array.from(fileList).forEach(uploadOne);
+  }
+
+  function uploadOne(file) {
+    const list = document.getElementById('upload-list');
+    const item = document.createElement('div');
+    item.className = 'upload-item';
+    item.innerHTML = `<span style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(file.name)}</span>
+      <div class="progress-bar"><div class="progress-fill" style="width:0%" id="prog-${file.name}"></div></div>
+      <span class="status" id="stat-${file.name}">0%</span>`;
+    list.appendChild(item);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files');
+    const fd = new FormData();
+    fd.append('files', file);
+
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round(e.loaded / e.total * 100);
+      const prog = document.getElementById(`prog-${file.name}`);
+      const stat = document.getElementById(`stat-${file.name}`);
+      if (prog) prog.style.width = pct + '%';
+      if (stat) stat.textContent = pct + '%';
+    };
+
+    xhr.onload = () => {
+      const stat = document.getElementById(`stat-${file.name}`);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (stat) { stat.textContent = 'Done'; }
+        showToast(`Uploaded ${file.name}`);
+        setTimeout(() => { item.remove(); loadFiles(); }, 1200);
+      } else {
+        if (stat) { stat.textContent = 'Error'; stat.classList.add('error'); }
+        showToast(`Upload failed: ${file.name}`, true);
+      }
+    };
+
+    xhr.onerror = () => {
+      const stat = document.getElementById(`stat-${file.name}`);
+      if (stat) { stat.textContent = 'Error'; stat.classList.add('error'); }
+      showToast(`Upload error: ${file.name}`, true);
+    };
+
+    xhr.send(fd);
+  }
+
+  // ── List ──────────────────────────────────────────────────────────────────
+  async function loadFiles() {
+    const sortBy = document.getElementById('sort-by').value;
+    const order = document.getElementById('sort-order').value;
+    const tbody = document.getElementById('file-tbody');
+    tbody.innerHTML = '<tr><td colspan="5" class="loading">Loading…</td></tr>';
+
+    try {
+      const res = await fetch(`/api/files?sort_by=${sortBy}&order=${order}&limit=200`);
+      if (!res.ok) throw new Error(await res.text());
+      files = await res.json();
+      renderTable();
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty" style="color:#f87171">Error: ${escHtml(e.message)}</td></tr>`;
+    }
+  }
+
+  function renderTable() {
+    const tbody = document.getElementById('file-tbody');
+    if (!files.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty">No files uploaded yet.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = files.map(f => `
+      <tr>
+        <td>${escHtml(f.filename)}</td>
+        <td>${fmtSize(f.size)}</td>
+        <td>${fmtDate(f.created_at)}</td>
+        <td><span class="file-id" title="${escHtml(f.id)}">${escHtml(f.id)}</span></td>
+        <td><div class="actions">
+          <button onclick="downloadFile('${escHtml(f.id)}', '${escHtml(f.filename)}')">⬇ Download</button>
+          <button class="danger" onclick="deleteFile('${escHtml(f.id)}', '${escHtml(f.filename)}')">✕ Delete</button>
+        </div></td>
+      </tr>`).join('');
+  }
+
+  // ── Actions ───────────────────────────────────────────────────────────────
+  async function deleteFile(id, name) {
+    if (!confirm(`Delete "${name}"?\nThis cannot be undone.`)) return;
+    try {
+      const res = await fetch(`/api/files/${id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await res.text());
+      showToast(`Deleted ${name}`);
+      files = files.filter(f => f.id !== id);
+      renderTable();
+    } catch (e) {
+      showToast(`Delete failed: ${e.message}`, true);
+    }
+  }
+
+  function downloadFile(id, filename) {
+    const a = document.createElement('a');
+    a.href = `/api/files/${id}/content`;
+    a.download = filename;
+    a.click();
+  }
+
+  // ── Sort via column header ────────────────────────────────────────────────
+  function toggleSort(col) {
+    const sortByEl = document.getElementById('sort-by');
+    const orderEl = document.getElementById('sort-order');
+    if (sortByEl.value === col) {
+      orderEl.value = orderEl.value === 'asc' ? 'desc' : 'asc';
+    } else {
+      sortByEl.value = col;
+      orderEl.value = 'desc';
+    }
+    updateArrows();
+    loadFiles();
+  }
+
+  function updateArrows() {
+    const col = document.getElementById('sort-by').value;
+    const order = document.getElementById('sort-order').value;
+    ['filename', 'size', 'created_at'].forEach(c => {
+      const el = document.getElementById(`arrow-${c}`);
+      const th = el && el.parentElement;
+      if (!el) return;
+      if (c === col) { el.textContent = order === 'asc' ? '↑' : '↓'; th.classList.add('active'); }
+      else { el.textContent = ''; th.classList.remove('active'); }
+    });
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+  function fmtSize(bytes) {
+    if (bytes == null) return '—';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return '—';
+    const d = new Date(typeof ts === 'number' ? ts * 1000 : ts);
+    const diff = (Date.now() - d.getTime()) / 1000;
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+    if (diff < 86400 * 7) return Math.floor(diff / 86400) + 'd ago';
+    return d.toLocaleDateString();
+  }
+
+  function escHtml(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  let toastTimer;
+  function showToast(msg, error = false) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = error ? 'error show' : 'show';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  }
+
+  // Init
+  loadFiles();
+  updateArrows();
+</script>
+</body>
+</html>

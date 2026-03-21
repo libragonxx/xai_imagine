@@ -188,12 +188,16 @@ class TestStitchVideos:
             patch("xai_imagine.video_utils.concatenate_videoclips", return_value=final_clip) as mock_concat,
             patch("xai_imagine.video_utils.CrossFadeIn") as mock_cfin,
             patch("xai_imagine.video_utils.CrossFadeOut") as mock_cfout,
+            patch("xai_imagine.video_utils.AudioFadeIn") as mock_afin,
+            patch("xai_imagine.video_utils.AudioFadeOut") as mock_afout,
         ):
             result = stitch_videos(paths, output, crossfade_duration=0.5)
 
         assert result == output
         mock_cfin.assert_called_once_with(0.5)
         mock_cfout.assert_called_once_with(0.5)
+        mock_afin.assert_called_once_with(0.5)
+        mock_afout.assert_called_once_with(0.5)
         mock_concat.assert_called_once_with(ANY, method="compose", padding=-0.5)
 
 

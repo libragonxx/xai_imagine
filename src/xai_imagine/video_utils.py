@@ -2,6 +2,8 @@ from pathlib import Path
 
 import numpy as np
 from moviepy import ImageClip, VideoFileClip, concatenate_videoclips
+from moviepy.audio.fx.AudioFadeIn import AudioFadeIn
+from moviepy.audio.fx.AudioFadeOut import AudioFadeOut
 from moviepy.video.fx.CrossFadeIn import CrossFadeIn
 from moviepy.video.fx.CrossFadeOut import CrossFadeOut
 
@@ -81,6 +83,9 @@ def stitch_videos(paths: list[Path], output_path: Path, crossfade_duration: floa
     """Concatenate *paths* in order and write to *output_path*.
 
     When *crossfade_duration* > 0, applies CrossFadeIn/CrossFadeOut effects between clips.
+    AudioFadeIn/AudioFadeOut are applied alongside the visual fades so both tracks duck during
+    the overlap instead of playing at full volume simultaneously. Clips without audio are
+    unaffected — MoviePy's @audio_video_effect decorator returns them unchanged.
 
     # TODO: crossfade alignment is imprecise when chunks were edited with injected anchor frames.
     # The anchor frame (one source frame prepended to each chunk for visual continuity) is trimmed
@@ -99,8 +104,10 @@ def stitch_videos(paths: list[Path], output_path: Path, crossfade_duration: floa
                 effects = []
                 if i > 0:
                     effects.append(CrossFadeIn(crossfade_duration))
+                    effects.append(AudioFadeIn(crossfade_duration))
                 if i < len(clips) - 1:
                     effects.append(CrossFadeOut(crossfade_duration))
+                    effects.append(AudioFadeOut(crossfade_duration))
                 faded.append(clip.with_effects(effects) if effects else clip)
             final = concatenate_videoclips(faded, method="compose", padding=-crossfade_duration)
         else:

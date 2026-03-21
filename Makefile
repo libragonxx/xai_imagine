@@ -1,6 +1,6 @@
 VENV := .grok
 
-.PHONY: install install-file-manager install-beat run generate-image generate-video batch concurrent edit-image edit-video edit-video-concurrent chain-edit-video image-to-video file-manager test test-cov clean
+.PHONY: install install-file-manager install-beat run generate-image generate-video batch concurrent edit-image edit-video edit-video-concurrent chain-edit-video chunk-edit-video image-to-video file-manager test test-cov test-stitch clean
 
 install:
 	uv pip install --python $(VENV)/bin/python -e . -r requirements-dev.txt
@@ -43,6 +43,9 @@ image-to-video:
 
 file-manager:
 	$(VENV)/bin/python -m uvicorn file_manager.app:app --reload --port 8000
+
+test-stitch:
+	$(VENV)/bin/python scripts/test_stitch.py $(ARGS)
 
 test:
 	$(VENV)/bin/pytest tests/ -v

@@ -171,9 +171,14 @@ class GrokGenerator:
                             )
                         )
 
-                    for r in all_results:
-                        if r.local_path and r.local_path.exists():
-                            r.local_path.unlink()
+                    if settings.keep_intermediates:
+                        for r in all_results:
+                            if r.local_path:
+                                _log.info("batch_edit_videos: keeping intermediate %s", r.local_path)
+                    else:
+                        for r in all_results:
+                            if r.local_path and r.local_path.exists():
+                                r.local_path.unlink()
 
                     return stitched
 
@@ -291,9 +296,14 @@ class GrokGenerator:
             _log.info("chunk_edit_video: stitched → %s", stitched)
 
             # 6. Clean up intermediate edited files from output_dir
-            for r in edited_results:
-                if r.local_path and r.local_path.exists():
-                    r.local_path.unlink()
+            if settings.keep_intermediates:
+                for r in edited_results:
+                    if r.local_path:
+                        _log.info("chunk_edit_video: keeping intermediate %s", r.local_path)
+            else:
+                for r in edited_results:
+                    if r.local_path and r.local_path.exists():
+                        r.local_path.unlink()
 
         return GeneratedVideo(local_path=stitched)
 

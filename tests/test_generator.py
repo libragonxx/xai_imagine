@@ -217,3 +217,89 @@ async def test_chunk_edit_video_cleans_up_edited_files(monkeypatch, tmp_path):
     assert result.local_path == stitched_out
     assert not edited_a.exists(), "intermediate edited file should have been deleted"
     assert not edited_b.exists(), "intermediate edited file should have been deleted"
+
+
+@pytest.mark.asyncio
+async def test_chunk_edit_video_keeps_intermediates(monkeypatch, tmp_path):
+    """chunk_edit_video preserves intermediate files when keep_intermediates=True."""
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setattr("xai_imagine.generator.settings.keep_intermediates", True)
+
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"\x00" * 100)
+
+    chunk_a = tmp_path / "source_chunk000.mp4"
+    chunk_b = tmp_path / "source_chunk001.mp4"
+
+    edited_a = tmp_path / "edited_a.mp4"
+    edited_b = tmp_path / "edited_b.mp4"
+    edited_a.write_bytes(b"\x00" * 10)
+    edited_b.write_bytes(b"\x00" * 10)
+
+    edited = [
+        GeneratedVideo(local_path=edited_a),
+        GeneratedVideo(local_path=edited_b),
+    ]
+    stitched_out = tmp_path / "source_stitched.mp4"
+
+    with (
+        patch("xai_imagine.generator.xai_sdk") as mock_xai,
+        patch("xai_imagine.generator.VideoService") as MockVid,
+        patch("xai_imagine.video_utils.split_video", return_value=[chunk_a, chunk_b]),
+        patch("xai_imagine.video_utils.inject_anchor_frames", return_value=[0.0, 0.0]),
+        patch("xai_imagine.video_utils.stitch_videos", return_value=stitched_out),
+    ):
+        mock_xai.Client.return_value = MagicMock()
+        mock_svc = AsyncMock()
+        mock_svc.edit = AsyncMock(side_effect=edited)
+        MockVid.return_value = mock_svc
+
+        async with GrokGenerator(api_key="test-key") as g:
+            result = await g.chunk_edit_video(src, "make it cinematic")
+
+    assert result.local_path == stitched_out
+    assert edited_a.exists(), "intermediate edited file should have been kept"
+    assert edited_b.exists(), "intermediate edited file should have been kept"
+
+
+@pytest.mark.asyncio
+async def test_batch_edit_videos_keeps_intermediates(monkeypatch, tmp_path):
+    """batch_edit_videos preserves intermediate files when keep_intermediates=True."""
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setattr("xai_imagine.generator.settings.keep_intermediates", True)
+
+    src = tmp_path / "long.mp4"
+    src.write_bytes(b"\x00" * 100)
+
+    chunk_a = tmp_path / "long_chunk000.mp4"
+    chunk_b = tmp_path / "long_chunk001.mp4"
+
+    edited_a = tmp_path / "e0.mp4"
+    edited_b = tmp_path / "e1.mp4"
+    edited_a.write_bytes(b"\x00" * 10)
+    edited_b.write_bytes(b"\x00" * 10)
+
+    edited = [
+        GeneratedVideo(local_path=edited_a),
+        GeneratedVideo(local_path=edited_b),
+    ]
+    stitched_path = tmp_path / "s0.mp4"
+
+    with (
+        patch("xai_imagine.generator.xai_sdk") as mock_xai,
+        patch("xai_imagine.generator.VideoService") as MockVid,
+        patch("xai_imagine.video_utils.split_video", return_value=[chunk_a, chunk_b]),
+        patch("xai_imagine.video_utils.inject_anchor_frames", return_value=[0.0, 0.0]),
+        patch("xai_imagine.video_utils.stitch_videos", side_effect=[stitched_path]),
+    ):
+        mock_xai.Client.return_value = MagicMock()
+        mock_svc = AsyncMock()
+        mock_svc.edit = AsyncMock(side_effect=edited)
+        MockVid.return_value = mock_svc
+
+        async with GrokGenerator(api_key="test-key") as g:
+            results = await g.batch_edit_videos(src, ["prompt A"])
+
+    assert len(results) == 1
+    assert edited_a.exists(), "intermediate edited file should have been kept"
+    assert edited_b.exists(), "intermediate edited file should have been kept"

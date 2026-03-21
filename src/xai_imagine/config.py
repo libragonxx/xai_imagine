@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     max_video_chunk_duration: float = 8.0
     video_crossfade_duration: float = 0.5
     keep_intermediates: bool = False
+    use_original_audio: bool = False
     beat_aligned_split: bool = False
 
     @field_validator("max_video_chunk_duration")

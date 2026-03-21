@@ -9,11 +9,20 @@ from moviepy.video.fx.CrossFadeIn import CrossFadeIn
 from moviepy.video.fx.CrossFadeOut import CrossFadeOut
 
 
-def split_video(path: Path, max_duration: float = 8.0, tmp_dir: Path | None = None) -> list[Path]:
+def split_video(
+    path: Path,
+    max_duration: float = 8.0,
+    tmp_dir: Path | None = None,
+    strip_audio: bool = False,
+) -> list[Path]:
     """Split *path* into chunks of at most *max_duration* seconds.
 
     Returns ``[path]`` unchanged when the clip fits within *max_duration*.
     Chunk files are written to *tmp_dir* if provided, otherwise next to the source.
+
+    When *strip_audio* is ``True`` the chunks are written without an audio track,
+    reducing file size for API payloads. Use ``mux_audio`` to restore audio after
+    processing.
     """
     clip = VideoFileClip(str(path))
     try:
@@ -29,6 +38,8 @@ def split_video(path: Path, max_duration: float = 8.0, tmp_dir: Path | None = No
             end = min(start + max_duration, duration)
             chunk_path = out_dir / f"{path.stem}_chunk{index:03d}.mp4"
             sub = clip.subclipped(start, end)
+            if strip_audio:
+                sub = sub.without_audio()
             sub.write_videofile(str(chunk_path), logger=None)
             chunks.append(chunk_path)
             start = end
@@ -43,6 +54,7 @@ def beat_aligned_split_video(
     max_duration: float = 8.0,
     tolerance: float = 1.5,
     tmp_dir: Path | None = None,
+    strip_audio: bool = False,
 ) -> list[Path]:
     """Split *path* into chunks, aligning each cut to an audio onset near the target boundary.
 
@@ -54,6 +66,9 @@ def beat_aligned_split_video(
 
     Each resulting chunk is at most ``max_duration + tolerance`` seconds long.
     Returns ``[path]`` unchanged when the clip fits within *max_duration*.
+
+    When *strip_audio* is ``True`` the chunks are written without an audio track.
+    Onset detection still uses the full audio — only the written files are silent.
 
     Requires ``librosa``: ``pip install "xai-imagine[beat]"``.
     """
@@ -101,6 +116,8 @@ def beat_aligned_split_video(
         for index, (start, end) in enumerate(boundaries):
             chunk_path = out_dir / f"{path.stem}_chunk{index:03d}.mp4"
             sub = clip.subclipped(start, end)
+            if strip_audio:
+                sub = sub.without_audio()
             sub.write_videofile(str(chunk_path), logger=None)
             chunks.append(chunk_path)
         return chunks
@@ -148,6 +165,58 @@ def trim_clip_start(path: Path, duration: float, output_path: Path) -> Path:
         return output_path
     finally:
         clip.close()
+
+
+def mux_audio(video_path: Path, audio_source: Path, output_path: Path) -> Path:
+    """Replace the audio track of *video_path* with the audio from *audio_source*.
+
+    The video stream is stream-copied (no re-encode). Audio is copied as-is when the
+    codec is compatible with MP4; otherwise it is transcoded to AAC. ``-shortest`` trims
+    the longer stream so duration mismatches (e.g. from crossfade) are handled silently.
+
+    *audio_source* may be any file that ffmpeg can read — a WAV, an MP4 with audio, etc.
+    """
+    import subprocess
+
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        ffmpeg = get_ffmpeg_exe()
+    except ImportError:
+        ffmpeg = "ffmpeg"
+
+    result = subprocess.run(
+        [
+            ffmpeg, "-y",
+            "-i", str(video_path),
+            "-i", str(audio_source),
+            "-c:v", "copy",
+            "-c:a", "copy",
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-shortest",
+            str(output_path),
+        ],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        # AAC copy may fail if source is not AAC — retry with transcode
+        subprocess.run(
+            [
+                ffmpeg, "-y",
+                "-i", str(video_path),
+                "-i", str(audio_source),
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-shortest",
+                str(output_path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+    return output_path
 
 
 def stitch_videos(paths: list[Path], output_path: Path, crossfade_duration: float = 0.0) -> Path:

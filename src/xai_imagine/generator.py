@@ -107,6 +107,7 @@ class GrokGenerator:
         self,
         source: str | Path,
         prompts: list[str],
+        use_original_audio: bool | None = None,
         beat_aligned: bool | None = None,
     ) -> list[GeneratedVideo]:
         """Apply each prompt to the same source video, concurrently.
@@ -115,18 +116,23 @@ class GrokGenerator:
         into chunks. Each prompt's chunks are edited concurrently and stitched into a
         single output video, so the return list still has one entry per prompt.
         URL sources are passed through without duration checking.
+
+        *use_original_audio* and *beat_aligned* behave as in ``chunk_edit_video``.
         """
         import tempfile
 
         from xai_imagine.video_utils import (
             beat_aligned_split_video,
             inject_anchor_frames,
+            mux_audio,
             split_video,
             stitch_videos,
             trim_clip_start,
         )
 
+        orig_audio = use_original_audio if use_original_audio is not None else settings.use_original_audio
         do_beat = beat_aligned if beat_aligned is not None else settings.beat_aligned_split
+        crossfade = 0.0 if orig_audio else settings.video_crossfade_duration
 
         source_path = Path(source)
         if source_path.exists():
@@ -135,7 +141,7 @@ class GrokGenerator:
             with tempfile.TemporaryDirectory() as _tmp:
                 tmp_dir = Path(_tmp)
                 _split = beat_aligned_split_video if do_beat else split_video
-                chunk_paths = _split(safe, settings.max_video_chunk_duration, tmp_dir=tmp_dir)
+                chunk_paths = _split(safe, settings.max_video_chunk_duration, tmp_dir=tmp_dir, strip_audio=orig_audio)
 
                 if len(chunk_paths) > 1:
                     # Long video: inject anchors, run (N prompts × K chunks) edits, trim, stitch.
@@ -175,11 +181,15 @@ class GrokGenerator:
                             else:
                                 final_paths.append(result.local_path)
                         out = settings.output_dir / f"{safe.stem}_prompt{i}_stitched.mp4"
-                        stitched.append(
-                            GeneratedVideo(
-                                local_path=stitch_videos(final_paths, out, settings.video_crossfade_duration)
-                            )
-                        )
+                        if orig_audio:
+                            silent_out = tmp_dir / f"{safe.stem}_prompt{i}_silent.mp4"
+                            stitch_videos(final_paths, silent_out, crossfade_duration=0.0)
+                            mux_audio(silent_out, safe, out)
+                            stitched.append(GeneratedVideo(local_path=out))
+                        else:
+                            stitched.append(GeneratedVideo(
+                                local_path=stitch_videos(final_paths, out, crossfade_duration=crossfade)
+                            ))
 
                     if settings.keep_intermediates:
                         for r in all_results:
@@ -248,6 +258,7 @@ class GrokGenerator:
         video_path: Path,
         prompt: str,
         max_chunk_duration: float | None = None,
+        use_original_audio: bool | None = None,
         beat_aligned: bool | None = None,
     ) -> GeneratedVideo:
         """Edit *video_path* with *prompt*, auto-splitting if it exceeds the duration limit.
@@ -255,6 +266,11 @@ class GrokGenerator:
         Videos within the limit are edited directly (no split/stitch overhead).
         Long videos are split into chunks, all chunks edited concurrently, then stitched.
         Intermediate per-chunk edited files are deleted after stitching.
+
+        When *use_original_audio* is ``True`` (or ``USE_ORIGINAL_AUDIO=true`` in settings):
+        - Audio is stripped from chunks before sending to the API, reducing payload size.
+        - The original audio track is remuxed onto the stitched output in post-processing.
+        - Crossfade is disabled (hard cuts) so the audio timeline stays intact.
 
         Set *beat_aligned* (or ``BEAT_ALIGNED_SPLIT=true``) to snap chunk boundaries to
         the nearest audio onset, making seams less perceptible even with hard cuts.
@@ -264,18 +280,21 @@ class GrokGenerator:
         from xai_imagine.video_utils import (
             beat_aligned_split_video,
             inject_anchor_frames,
+            mux_audio,
             split_video,
             stitch_videos,
             trim_clip_start,
         )
 
         max_dur = max_chunk_duration if max_chunk_duration is not None else settings.max_video_chunk_duration
+        orig_audio = use_original_audio if use_original_audio is not None else settings.use_original_audio
         do_beat = beat_aligned if beat_aligned is not None else settings.beat_aligned_split
+        crossfade = 0.0 if orig_audio else settings.video_crossfade_duration
 
         with tempfile.TemporaryDirectory() as _tmp:
             tmp_dir = Path(_tmp)
             _split = beat_aligned_split_video if do_beat else split_video
-            chunk_paths = _split(video_path, max_dur, tmp_dir=tmp_dir)
+            chunk_paths = _split(video_path, max_dur, tmp_dir=tmp_dir, strip_audio=orig_audio)
 
             if len(chunk_paths) == 1:
                 return await self._videos().edit(prompt, chunk_paths[0])
@@ -310,11 +329,17 @@ class GrokGenerator:
                 else:
                     final_paths.append(result.local_path)
 
-            # 5. Stitch with crossfade
+            # 5. Stitch (and optionally remux original audio)
             settings.output_dir.mkdir(parents=True, exist_ok=True)
             base_stem = video_path.stem.removesuffix("_stitched")
             out = settings.output_dir / f"{base_stem}_stitched.mp4"
-            stitched = stitch_videos(final_paths, out, settings.video_crossfade_duration)
+            if orig_audio:
+                silent_out = tmp_dir / f"{base_stem}_silent.mp4"
+                stitch_videos(final_paths, silent_out, crossfade_duration=0.0)
+                mux_audio(silent_out, video_path, out)
+                stitched = out
+            else:
+                stitched = stitch_videos(final_paths, out, crossfade_duration=crossfade)
             _log.info("chunk_edit_video: stitched → %s", stitched)
 
             # 6. Clean up intermediate edited files from output_dir

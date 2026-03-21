@@ -11,7 +11,10 @@ Async Python wrapper for the [xAI](https://x.ai) image and video generation API.
 - **Image editing** — prompt-guided edits on existing images
 - **Video generation** — text-to-video and image-to-video
 - **Video editing** — edit via local `.mp4` or remote URL; concurrent multi-prompt batching
-- **Long video support** — automatic split → parallel edit → crossfade stitch for videos exceeding the API's input limit
+- **Long video support** — automatic split → parallel edit → stitch for videos exceeding the API's input limit
+  - Crossfade or hard-cut stitching with audio fade to prevent overlap distortion
+  - Beat-aligned splitting: seams placed at audio transients for perceptually inaudible cuts
+  - Original-audio mode: strips audio from chunks before upload (reduces payload size), remuxes original track post-stitch
 - **File manager UI** — local FastAPI + browser UI for browsing, uploading, and deleting files in your xAI Files store
 - Semaphore-bounded concurrency with configurable limit
 - Automatic output download to `output/` before temporary URLs expire
@@ -37,6 +40,12 @@ cp .env.example .env
 # Edit .env and set XAI_API_KEY=your_key_here
 ```
 
+For beat-aligned splitting (requires `librosa`):
+
+```bash
+make install-beat
+```
+
 ## Configuration
 
 All settings are read from `.env` (or environment variables):
@@ -53,6 +62,9 @@ All settings are read from `.env` (or environment variables):
 | `MAX_CONCURRENT_REQUESTS` | `5` | Semaphore limit for batch calls |
 | `MAX_VIDEO_CHUNK_DURATION` | `8.0` | Max seconds per video chunk before splitting |
 | `VIDEO_CROSSFADE_DURATION` | `0.5` | Crossfade overlap in seconds when stitching chunks |
+| `USE_ORIGINAL_AUDIO` | `false` | Strip chunk audio before upload; remux original track post-stitch |
+| `BEAT_ALIGNED_SPLIT` | `false` | Snap chunk boundaries to nearest audio onset |
+| `KEEP_INTERMEDIATES` | `false` | Keep per-chunk edited files after stitching |
 
 ## Usage
 
@@ -163,10 +175,55 @@ async with GrokGenerator() as g:
     )
 ```
 
+#### Beat-aligned splitting
+
+Place chunk boundaries at audio transients so seams fall where the ear is already processing a sudden change, making cuts perceptually inaudible even without crossfade:
+
+```python
+async with GrokGenerator() as g:
+    video = await g.chunk_edit_video(
+        video_path=Path("output/long_clip.mp4"),
+        prompt="Add dramatic lighting",
+        beat_aligned=True,          # snap cuts to nearest onset
+    )
+```
+
+Requires `librosa` (`make install-beat`). Enable globally with `BEAT_ALIGNED_SPLIT=true` in `.env`.
+
+#### Original audio mode
+
+Strip audio from chunks before API upload (reduces payload size), stitch with hard cuts, then remux the original audio track:
+
+```python
+async with GrokGenerator() as g:
+    video = await g.chunk_edit_video(
+        video_path=Path("output/long_clip.mp4"),
+        prompt="Add dramatic lighting",
+        use_original_audio=True,    # preserve original soundtrack
+    )
+```
+
+This forces `crossfade=0.0` so the audio timeline stays intact. Enable globally with `USE_ORIGINAL_AUDIO=true` in `.env`.
+
+Both options can be combined:
+
+```python
+video = await g.chunk_edit_video(
+    video_path=...,
+    prompt=...,
+    use_original_audio=True,
+    beat_aligned=True,
+)
+```
+
+The same `use_original_audio` and `beat_aligned` parameters are available on `batch_edit_videos()`.
+
 ## Make targets
 
 ```
 make install              # install package + dev deps
+make install-beat         # install librosa for beat-aligned splitting
+make install-file-manager # install FastAPI/uvicorn extras
 make generate-image       # run scripts/generate_image.py
 make edit-image           # run scripts/edit_image.py
 make batch                # run n-variations batch
@@ -175,21 +232,51 @@ make generate-video       # run scripts/generate_video.py
 make image-to-video       # run scripts/image_to_video.py
 make edit-video           # run concurrent video edit
 make chain-edit-video     # sequential chain edit → single output
-make install-file-manager # install FastAPI/uvicorn extras
+make chunk-edit-video     # split-edit-stitch long video → single stitched output
 make file-manager         # start file manager UI at http://localhost:8000
 make test                 # run all unit tests (no API calls)
 make test-cov             # run tests with coverage report
+make test-stitch [ARGS="…"] # offline split/stitch test — no API calls
 make clean                # remove output/, caches, build artifacts
 ```
+
+### Offline split/stitch testing
+
+`make test-stitch` runs the full split → stitch pipeline against a local file without making any API calls. Useful for tuning chunk duration, crossfade, and beat-alignment settings.
+
+```bash
+# Default: naive split, no crossfade + crossfade variants
+make test-stitch
+
+# Custom source and chunk size
+make test-stitch ARGS="input/my_clip.mp4 --chunk-duration 10"
+
+# All variants: naive, beat-aligned, original-audio
+make test-stitch ARGS="--beat --original-audio"
+
+# Tune beat-alignment tolerance window
+make test-stitch ARGS="--beat --tolerance 2.0"
+```
+
+Output files are written to `output/stitch_test_*.mp4`:
+
+| File | Description |
+|---|---|
+| `stitch_test_naive_no_crossfade.mp4` | Hard cuts at exact boundaries |
+| `stitch_test_naive_crossfade.mp4` | Crossfade at exact boundaries |
+| `stitch_test_naive_original_audio.mp4` | Hard cuts + original audio remuxed (recommended) |
+| `stitch_test_beat_no_crossfade.mp4` | Beat-aligned cuts, no crossfade |
+| `stitch_test_beat_crossfade.mp4` | Beat-aligned cuts + crossfade |
+| `stitch_test_beat_original_audio.mp4` | Beat-aligned cuts + original audio |
 
 ## Architecture
 
 ```
-src/grok/
+src/xai_imagine/
 ├── config.py          # pydantic-settings, reads .env
 ├── file_handler.py    # base64, .mp4 enforcement, download, save
 ├── models.py          # Pydantic request/response models
-├── video_utils.py     # split / inject-anchor / trim / stitch (MoviePy)
+├── video_utils.py     # split / beat-aligned-split / inject-anchor / trim / mux / stitch (MoviePy + ffmpeg)
 ├── generator.py       # public facade — owns the SDK client lifecycle
 └── services/
     ├── image.py       # generate + edit
@@ -203,7 +290,7 @@ The xAI SDK uses gRPC under the hood with a 4 MiB message cap. `VideoService` ha
 
 ## Known limitations
 
-- **Crossfade alignment** — when stitching chunks that were edited with injected anchor frames, the crossfade window can drift slightly because the model may blend the anchor into the first few output frames. See the TODO in `video_utils.stitch_videos`.
+- **Crossfade alignment** — when stitching chunks edited with injected anchor frames, the crossfade window can drift slightly because the model may blend the anchor into the first few output frames. See the TODO in `video_utils.stitch_videos`. Use `use_original_audio=True` (hard cuts) to avoid this entirely.
 - **No retry logic** — transient API errors propagate immediately; add retries at the call site if needed.
 - All SDK calls are synchronous (gRPC), wrapped in `asyncio.to_thread()`.
 
@@ -214,6 +301,11 @@ make test
 ```
 
 Unit tests use `unittest.mock` — no real API calls are made.
+
+```bash
+# Offline pipeline test (no API calls, uses a local video file)
+make test-stitch ARGS="input/my_clip.mp4"
+```
 
 ## API limits
 

@@ -19,6 +19,9 @@ make edit-video       # live end-to-end test for video editing (batch/parallel)
 make chain-edit-video # sequential chain edit → single output
 make chunk-edit-video # split-edit-stitch long video → single stitched output
 
+make install-beat          # install librosa for beat-aligned splitting
+make test-stitch [ARGS="…"] # offline split/stitch test, no API calls
+
 make install-file-manager  # install FastAPI/uvicorn extras into .grok/
 make file-manager          # start file manager UI at http://localhost:8000
 ```
@@ -58,7 +61,7 @@ The gRPC transport has a 4 MiB message cap. `VideoService` handles this transpar
 
 ### Config
 
-`xai_imagine.config.settings` is a `pydantic-settings` singleton loaded from `.env`. `XAI_API_KEY` is the only required field. Optional overrides: `OUTPUT_DIR` (default `output/`), `DEFAULT_RESOLUTION` (default `"1k"`), `DEFAULT_ASPECT_RATIO` (default `"1:1"`), `MAX_CONCURRENT_REQUESTS` (default `5`), `MAX_VIDEO_CHUNK_DURATION` (default `8.0` seconds).
+`xai_imagine.config.settings` is a `pydantic-settings` singleton loaded from `.env`. `XAI_API_KEY` is the only required field. Optional overrides: `OUTPUT_DIR` (default `output/`), `DEFAULT_RESOLUTION` (default `"1k"`), `DEFAULT_ASPECT_RATIO` (default `"1:1"`), `MAX_CONCURRENT_REQUESTS` (default `5`), `MAX_VIDEO_CHUNK_DURATION` (default `8.0` seconds), `VIDEO_CROSSFADE_DURATION` (default `0.5`), `USE_ORIGINAL_AUDIO` (default `false`), `BEAT_ALIGNED_SPLIT` (default `false`), `KEEP_INTERMEDIATES` (default `false`).
 
 ### Output
 

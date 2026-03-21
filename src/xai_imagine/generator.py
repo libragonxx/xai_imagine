@@ -107,6 +107,7 @@ class GrokGenerator:
         self,
         source: str | Path,
         prompts: list[str],
+        beat_aligned: bool | None = None,
     ) -> list[GeneratedVideo]:
         """Apply each prompt to the same source video, concurrently.
 
@@ -117,7 +118,15 @@ class GrokGenerator:
         """
         import tempfile
 
-        from xai_imagine.video_utils import inject_anchor_frames, split_video, stitch_videos, trim_clip_start
+        from xai_imagine.video_utils import (
+            beat_aligned_split_video,
+            inject_anchor_frames,
+            split_video,
+            stitch_videos,
+            trim_clip_start,
+        )
+
+        do_beat = beat_aligned if beat_aligned is not None else settings.beat_aligned_split
 
         source_path = Path(source)
         if source_path.exists():
@@ -125,7 +134,8 @@ class GrokGenerator:
 
             with tempfile.TemporaryDirectory() as _tmp:
                 tmp_dir = Path(_tmp)
-                chunk_paths = split_video(safe, settings.max_video_chunk_duration, tmp_dir=tmp_dir)
+                _split = beat_aligned_split_video if do_beat else split_video
+                chunk_paths = _split(safe, settings.max_video_chunk_duration, tmp_dir=tmp_dir)
 
                 if len(chunk_paths) > 1:
                     # Long video: inject anchors, run (N prompts × K chunks) edits, trim, stitch.
@@ -238,22 +248,34 @@ class GrokGenerator:
         video_path: Path,
         prompt: str,
         max_chunk_duration: float | None = None,
+        beat_aligned: bool | None = None,
     ) -> GeneratedVideo:
         """Edit *video_path* with *prompt*, auto-splitting if it exceeds the duration limit.
 
         Videos within the limit are edited directly (no split/stitch overhead).
         Long videos are split into chunks, all chunks edited concurrently, then stitched.
         Intermediate per-chunk edited files are deleted after stitching.
+
+        Set *beat_aligned* (or ``BEAT_ALIGNED_SPLIT=true``) to snap chunk boundaries to
+        the nearest audio onset, making seams less perceptible even with hard cuts.
         """
         import tempfile
 
-        from xai_imagine.video_utils import inject_anchor_frames, split_video, stitch_videos, trim_clip_start
+        from xai_imagine.video_utils import (
+            beat_aligned_split_video,
+            inject_anchor_frames,
+            split_video,
+            stitch_videos,
+            trim_clip_start,
+        )
 
         max_dur = max_chunk_duration if max_chunk_duration is not None else settings.max_video_chunk_duration
+        do_beat = beat_aligned if beat_aligned is not None else settings.beat_aligned_split
 
         with tempfile.TemporaryDirectory() as _tmp:
             tmp_dir = Path(_tmp)
-            chunk_paths = split_video(video_path, max_dur, tmp_dir=tmp_dir)
+            _split = beat_aligned_split_video if do_beat else split_video
+            chunk_paths = _split(video_path, max_dur, tmp_dir=tmp_dir)
 
             if len(chunk_paths) == 1:
                 return await self._videos().edit(prompt, chunk_paths[0])

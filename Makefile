@@ -1,12 +1,15 @@
 VENV := .grok
 
-.PHONY: install install-file-manager run generate-image generate-video batch concurrent edit-image edit-video edit-video-concurrent chain-edit-video image-to-video file-manager test test-cov clean
+.PHONY: install install-file-manager install-beat run generate-image generate-video batch concurrent edit-image edit-video edit-video-concurrent chain-edit-video image-to-video file-manager test test-cov clean
 
 install:
 	uv pip install --python $(VENV)/bin/python -e . -r requirements-dev.txt
 
 install-file-manager:
 	uv pip install --python $(VENV)/bin/python -e ".[file-manager]"
+
+install-beat:
+	uv pip install --python $(VENV)/bin/python -e ".[beat]"
 
 run:
 	uv run --python $(VENV)/bin/python python -m grok $(ARGS)

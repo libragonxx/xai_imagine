@@ -1,3 +1,4 @@
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,76 @@ def split_video(path: Path, max_duration: float = 8.0, tmp_dir: Path | None = No
             chunks.append(chunk_path)
             start = end
             index += 1
+        return chunks
+    finally:
+        clip.close()
+
+
+def beat_aligned_split_video(
+    path: Path,
+    max_duration: float = 8.0,
+    tolerance: float = 1.5,
+    tmp_dir: Path | None = None,
+) -> list[Path]:
+    """Split *path* into chunks, aligning each cut to an audio onset near the target boundary.
+
+    For each target cut point (max_duration, 2×max_duration, …), the nearest onset within
+    *tolerance* seconds *before* the target is used as the actual cut. This places seams at
+    transient spikes (kicks, snares, beats) where the ear is already processing a sudden change,
+    making crossfade artefacts perceptually inaudible. Falls back to the exact target when no
+    onset lands in the tolerance window.
+
+    Each resulting chunk is at most ``max_duration + tolerance`` seconds long.
+    Returns ``[path]`` unchanged when the clip fits within *max_duration*.
+
+    Requires ``librosa``: ``pip install "xai-imagine[beat]"``.
+    """
+    try:
+        import librosa
+    except ImportError:
+        raise ImportError(
+            "beat_aligned_split_video requires librosa: "
+            'pip install "xai-imagine[beat]"'
+        ) from None
+
+    clip = VideoFileClip(str(path))
+    try:
+        duration = clip.duration
+        if duration <= max_duration:
+            return [path]
+
+        out_dir = tmp_dir if tmp_dir is not None else path.parent
+
+        # Extract audio to a temp wav so librosa can read it
+        onset_times: np.ndarray = np.array([])
+        if clip.audio is not None:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                audio_path = Path(f.name)
+            try:
+                clip.audio.write_audiofile(str(audio_path), logger=None)
+                y, sr = librosa.load(str(audio_path), mono=True)
+                onset_times = librosa.onset.onset_detect(y=y, sr=sr, units="time")
+            finally:
+                audio_path.unlink(missing_ok=True)
+
+        # Build beat-aligned cut points.
+        # Each target advances from the previous cut, so no chunk exceeds max_duration + tolerance.
+        cut_points: list[float] = []
+        target = max_duration
+        while target < duration:
+            candidates = onset_times[(onset_times >= target - tolerance) & (onset_times <= target)]
+            cut = float(candidates[np.argmax(candidates)]) if len(candidates) > 0 else target
+            cut_points.append(cut)
+            target = cut + max_duration
+
+        # Slice and write chunks
+        chunks: list[Path] = []
+        boundaries = list(zip([0.0] + cut_points, cut_points + [duration]))
+        for index, (start, end) in enumerate(boundaries):
+            chunk_path = out_dir / f"{path.stem}_chunk{index:03d}.mp4"
+            sub = clip.subclipped(start, end)
+            sub.write_videofile(str(chunk_path), logger=None)
+            chunks.append(chunk_path)
         return chunks
     finally:
         clip.close()
